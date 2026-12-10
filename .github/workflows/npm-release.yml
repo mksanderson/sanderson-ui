@@ -1,0 +1,135 @@
+name: npm release
+
+on:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build and check package
+    if: github.event_name != 'release' || (github.repository == 'mksanderson/sanderson-ui' && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.pack.outputs.artifact }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Check stable release version and source
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(node -p "require('./projects/sanderson-ui/package.json').version")"
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$RELEASE_TAG" != "v$version" ]]; then
+            echo 'The release tag must be vX.Y.Z and match the library manifest.' >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD origin/master || {
+            echo 'The release commit must be in master.' >&2
+            exit 1
+          }
+
+      - run: npm ci
+      - run: npm run build
+      - name: Pack the built library
+        id: pack
+        shell: bash
+        run: |
+          pack_dir="$(mktemp -d "$RUNNER_TEMP/npm-pack.XXXXXX")"
+          npm pack ./dist/sanderson-ui --ignore-scripts --pack-destination "$pack_dir"
+          shopt -s nullglob
+          archives=("$pack_dir"/*.tgz)
+          if [[ "${#archives[@]}" != 1 ]]; then
+            echo 'Expected exactly one npm tarball.' >&2
+            exit 1
+          fi
+          tarball="$RUNNER_TEMP/sanderson-ui.tgz"
+          mv -- "${archives[0]}" "$tarball"
+          version="$(node -p "require('./projects/sanderson-ui/package.json').version")"
+          tar -xOzf "$tarball" package/package.json | VERSION="$version" node -e '
+            const actual = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            const url = "git+https://github.com/mksanderson/sanderson-ui.git"
+            if (actual.name !== "sanderson-ui" || actual.version !== process.env.VERSION ||
+                actual.private || actual.repository?.url !== url) {
+              throw new Error("Unexpected npm package metadata")
+            }
+          '
+          digest="$(sha256sum "$tarball")"
+          {
+            printf 'artifact=sanderson-ui-package-%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'sha256=%s\n' "${digest%% *}"
+            printf 'version=%s\n' "$version"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/sanderson-ui.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish stable npm release
+    if: github.event_name == 'release' && github.event.action == 'published' && github.repository == 'mksanderson/sanderson-ui' && !github.event.release.prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    concurrency:
+      group: npm-publish-sanderson-ui
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/npm-release
+      - name: Verify the tarball and publish with npm Trusted Publishing
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tarball="$RUNNER_TEMP/npm-release/sanderson-ui.tgz"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum --check --strict
+
+          # Fail closed if the registry lookup fails. Never publish an old
+          # release as latest or retry a version that is already on npm.
+          versions="$(npm view sanderson-ui versions --json --registry https://registry.npmjs.org/)"
+          printf '%s' "$versions" | node -e '
+            const versions = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+            const version = process.env.VERSION
+            if (!Array.isArray(versions) || !stable.test(version)) throw new Error("Invalid version data")
+            const parts = version.split(".").map(BigInt)
+            for (const existing of versions.filter(v => stable.test(v))) {
+              const prior = existing.split(".").map(BigInt)
+              const first = prior.findIndex((part, i) => part !== parts[i])
+              if (first === -1 || prior[first] > parts[first]) {
+                throw new Error("The release version must exceed all published stable versions; found " + existing)
+              }
+            }
+          '
+          npm publish "$tarball" --ignore-scripts --access public --tag latest --registry https://registry.npmjs.org/
