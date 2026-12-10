@@ -1,25 +1,26 @@
-import { async, ComponentFixture, TestBed } from '@angular/core/testing';
+import { FormsModule } from '@angular/forms';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { SliderInputComponent } from './slider-input.component';
 
 describe('SliderInputComponent', () => {
-  let component: SliderInputComponent;
   let fixture: ComponentFixture<SliderInputComponent>;
 
-  beforeEach(async(() => {
-    TestBed.configureTestingModule({
-      declarations: [ SliderInputComponent ]
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      declarations: [ SliderInputComponent ],
+      imports: [ FormsModule ]
     })
     .compileComponents();
-  }));
+  });
 
   beforeEach(() => {
     fixture = TestBed.createComponent(SliderInputComponent);
-    component = fixture.componentInstance;
     fixture.detectChanges();
   });
 
-  it('should create', () => {
-    expect(component).toBeTruthy();
+  it('renders a native range input', () => {
+    const input: HTMLInputElement = fixture.nativeElement.querySelector('input');
+    expect(input.type).toBe('range');
   });
 });

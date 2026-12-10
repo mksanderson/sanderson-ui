@@ -1,3 +1,4 @@
+import { ChipsModule } from './chips.module';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { ChipsComponent } from './chips.component';
@@ -8,7 +9,7 @@ describe('ChipsComponent', () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      declarations: [ ChipsComponent ]
+      imports: [ ChipsModule ]
     })
     .compileComponents();
   });
