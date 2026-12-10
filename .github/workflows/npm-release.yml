@@ -46,6 +46,9 @@ jobs:
             exit 1
           }
 
+      - name: Use the npm major used to resolve the lockfile
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
+
       - run: npm ci
       - run: npm run build
       - name: Pack the built library
